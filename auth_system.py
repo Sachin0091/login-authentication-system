@@ -11,6 +11,7 @@ would not store user data in a plaintext-readable JSON file).
 import argparse
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -20,6 +21,13 @@ DB_FILE = "users.json"
 PBKDF2_ITERATIONS = 480_000
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_SECONDS = 30
+MIN_PASSWORD_LENGTH = 12
+# One message for every failure: a different text for a wrong password or a
+# locked account would confirm that the username exists.
+LOGIN_FAILED = (
+    "Login failed: invalid username or password. "
+    f"After {MAX_FAILED_ATTEMPTS} failures an account is locked for {LOCKOUT_SECONDS}s."
+)
 
 
 def load_db() -> dict:
@@ -30,8 +38,14 @@ def load_db() -> dict:
 
 
 def save_db(db: dict) -> None:
-    with open(DB_FILE, "w") as f:
+    # Write a private temporary file, then swap it in, so other users cannot
+    # read the hashes and an interrupted write cannot destroy the database.
+    tmp = DB_FILE + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump(db, f, indent=2)
+    os.replace(tmp, DB_FILE)
 
 
 def hash_password(password: str, salt: bytes) -> str:
@@ -41,6 +55,10 @@ def hash_password(password: str, salt: bytes) -> str:
 
 
 def register(username: str, password: str) -> None:
+    if len(password) < MIN_PASSWORD_LENGTH:
+        print(f"Error: password must be at least {MIN_PASSWORD_LENGTH} characters.", file=sys.stderr)
+        sys.exit(1)
+
     db = load_db()
     if username in db:
         print(f"Error: user '{username}' already exists.", file=sys.stderr)
@@ -66,19 +84,18 @@ def login(username: str, password: str) -> None:
     dummy_salt = os.urandom(16)
     if user is None:
         hash_password(password, dummy_salt)
-        print("Login failed: invalid username or password.")
+        print(LOGIN_FAILED)
         sys.exit(1)
 
     now = time.time()
-    if user["locked_until"] > now:
-        wait = int(user["locked_until"] - now)
-        print(f"Account locked. Try again in {wait}s.")
-        sys.exit(1)
-
     salt = bytes.fromhex(user["salt"])
     candidate_hash = hash_password(password, salt)
 
-    if candidate_hash == user["hash"]:
+    if user["locked_until"] > now:
+        print(LOGIN_FAILED)
+        sys.exit(1)
+
+    if hmac.compare_digest(candidate_hash, user["hash"]):
         user["failed_attempts"] = 0
         user["locked_until"] = 0
         save_db(db)
@@ -88,11 +105,8 @@ def login(username: str, password: str) -> None:
         if user["failed_attempts"] >= MAX_FAILED_ATTEMPTS:
             user["locked_until"] = now + LOCKOUT_SECONDS
             user["failed_attempts"] = 0
-            print(f"Too many failed attempts. Account locked for {LOCKOUT_SECONDS}s.")
-        else:
-            remaining = MAX_FAILED_ATTEMPTS - user["failed_attempts"]
-            print(f"Login failed: invalid username or password. {remaining} attempt(s) left.")
         save_db(db)
+        print(LOGIN_FAILED)
         sys.exit(1)
 
 
