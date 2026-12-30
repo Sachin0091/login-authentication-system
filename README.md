@@ -7,6 +7,8 @@ failed attempts (basic brute-force mitigation).
 ## Features
 - Passwords hashed with PBKDF2-HMAC-SHA256 (480,000 iterations) + random per-user salt
 - Never stores or logs plaintext passwords
+- Passwords need at least 12 characters
+- `users.json` is readable only by your own user account
 - Account lockout for 30s after 5 consecutive failed attempts
 - Generic error messages (doesn't reveal whether a username exists)
 - Local JSON "database" (`users.json`) for simplicity — **educational demo only**,
